@@ -1,0 +1,82 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: stockmarket
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/stockmarket
+      REDIS_URL: redis://redis:6379/0
+      PORT: 4000
+      FRONTEND_ORIGIN: http://localhost:5173
+      TIER1_REASONING_PROVIDER: mock
+      ZERODHA_PROVIDER: mock
+      TELEGRAM_PROVIDER: mock
+    ports:
+      - "4000:4000"
+    command: sh -c "npm run migrate && node dist/server.js"
+    volumes:
+      - ./db/migrations:/db/migrations:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:4000/api/health',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+  ingestion-service:
+    build: ./ingestion-service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    environment:
+      POSTGRES_DSN: postgresql://postgres:postgres@postgres:5432/stockmarket
+      REDIS_URL: redis://redis:6379/0
+      TIER2_EXTRACTION_PROVIDER: mock
+      OCR_PROVIDER: mock
+      NEWS_POLL_INTERVAL_MINUTES: 3
+      BSE_NSE_POLL_INTERVAL_MINUTES: 2
+    ports:
+      - "8000:8000"
+
+volumes:
+  pgdata:
+  redisdata:
